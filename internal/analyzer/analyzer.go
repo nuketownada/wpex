@@ -33,8 +33,9 @@ func (t *WireguardAnalyzer) analyseHandshakeInitiation(packet []byte, peer net.U
 		return nil, nil
 	}
 
+	var pubkey []byte
 	if t.checker.RequireCheck() {
-		pubkey := t.checker.MatchPubkey(packet)
+		pubkey = t.checker.MatchPubkey(packet)
 		if pubkey == nil {
 			logger.Warn("invalid mac1 in handshake initiation")
 			return nil, nil
@@ -62,6 +63,14 @@ func (t *WireguardAnalyzer) analyseHandshakeInitiation(packet []byte, peer net.U
 		logger.Error(fmt.Sprintf("failed to add address: %s", err))
 		return nil, nil
 	}
+	// mac1 is keyed to the recipient's public key: if we have seen where
+	// that key's owner is, send the initiation there alone.
+	if pubkey != nil {
+		if dst, ok := t.table.DirectInitiation(sender, [32]byte(pubkey), peer); ok {
+			slog.Debug("handshake initiation message received", "addr", peer.String(), "sender", sender, "forward", dst.String())
+			return []net.UDPAddr{dst}, packet
+		}
+	}
 	addresses := t.table.ListAddrs(peer)
 	slog.Debug("handshake initiation message received", "addr", peer.String(), "sender", sender, "broadcast", len(addresses))
 	return addresses, packet
@@ -73,8 +82,11 @@ func (t *WireguardAnalyzer) analyseHandshakeResponse(packet []byte, peer net.UDP
 		logger.Warn(fmt.Sprintf("invalid handshake response: expected length %d, got %d", handshakeResponseSize, len(packet)))
 		return nil, nil
 	}
+	var initiatorKey []byte
 	if t.checker.RequireCheck() {
-		if t.checker.MatchPubkey(packet) == nil {
+		// mac1 is keyed to the recipient: here, the initiator.
+		initiatorKey = t.checker.MatchPubkey(packet)
+		if initiatorKey == nil {
 			logger.Warn("invalid mac1 in handshake response")
 			return nil, nil
 		}
@@ -99,6 +111,11 @@ func (t *WireguardAnalyzer) analyseHandshakeResponse(packet []byte, peer net.UDP
 		logger.Error(fmt.Sprintf("failed to link peers: %s", err))
 		return nil, nil
 	}
+	var key [32]byte
+	if initiatorKey != nil {
+		key = [32]byte(initiatorKey)
+	}
+	t.table.RecordResponse(sender, receiverIdx, key, initiatorKey != nil)
 	return []net.UDPAddr{receiver}, packet
 }
 
@@ -135,7 +152,8 @@ func (t *WireguardAnalyzer) analyseTransportData(packet []byte, peer net.UDPAddr
 		slog.Warn(fmt.Sprintf("no sender address record in transport data: %s", err), "addr", peer.String())
 		return nil, nil
 	}
-	if !addrEqual(addr, peer) {
+	roamed := !addrEqual(addr, peer)
+	if roamed {
 		slog.Debug("roaming detected in transport data message", "sender", sender, "before", addr.String(), "after", peer.String())
 		err := t.table.UpdatePeerAddr(sender, peer)
 		if err != nil {
@@ -143,6 +161,7 @@ func (t *WireguardAnalyzer) analyseTransportData(packet []byte, peer net.UDPAddr
 			return nil, nil
 		}
 	}
+	t.table.ObserveTransport(receiverIdx, sender, peer, roamed)
 	return []net.UDPAddr{receiver}, packet
 }
 

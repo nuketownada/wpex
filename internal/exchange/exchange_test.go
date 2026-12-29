@@ -179,3 +179,58 @@ func TestExchangeTable_UpdatePeerAddr(t *testing.T) {
 		t.Errorf("update address failed, expected %s, got %s", addr12.String(), got.String())
 	}
 }
+
+func TestExchangeTable_DirectInitiation(t *testing.T) {
+	table := MakeExchangeTable()
+	table.directTimeout = 20 * time.Millisecond
+	keyA, keyB := [32]byte{'A'}, [32]byte{'B'}
+	addrA, _ := net.ResolveUDPAddr("udp", "127.0.0.1:51820")
+	addrB, _ := net.ResolveUDPAddr("udp", "127.0.0.1:51821")
+	addrB2, _ := net.ResolveUDPAddr("udp", "127.0.0.1:51822")
+
+	handshake := func(i, r uint32, responder *net.UDPAddr) {
+		t.Helper()
+		if err := table.AddPeerAddr(r, *responder); err != nil {
+			t.Fatal(err)
+		}
+		if err := table.AssociatePeers(r, i); err != nil {
+			t.Fatal(err)
+		}
+		table.RecordResponse(r, i, keyA, true)
+		table.ObserveTransport(r, i, *addrA, false)
+	}
+	initiate := func(i uint32) (net.UDPAddr, bool) {
+		t.Helper()
+		if err := table.AddPeerAddr(i, *addrA); err != nil {
+			t.Fatal(err)
+		}
+		return table.DirectInitiation(i, keyB, *addrA)
+	}
+
+	if _, ok := initiate(1); ok {
+		t.Fatal("directed an initiation to an unknown key")
+	}
+	handshake(1, 2, addrB)
+	if got := table.keys[keyA].addr.String(); got != addrA.String() {
+		t.Errorf("key A at %s, expected %s", got, addrA)
+	}
+
+	if got, ok := initiate(3); !ok || got.String() != addrB.String() {
+		t.Fatalf("initiation for B went to %v (%v), expected %s", got, ok, addrB)
+	}
+	// Still within directTimeout: another initiation (from someone else,
+	// say) is directed too.
+	if _, ok := initiate(4); !ok {
+		t.Fatal("second initiation within the timeout not directed")
+	}
+	time.Sleep(30 * time.Millisecond)
+	// Unanswered for longer than directTimeout: broadcast.
+	if _, ok := initiate(5); ok {
+		t.Fatal("initiation directed although the last one went unanswered")
+	}
+	// B answers the broadcast from its new address.
+	handshake(5, 6, addrB2)
+	if got, ok := initiate(7); !ok || got.String() != addrB2.String() {
+		t.Fatalf("initiation for B went to %v (%v), expected %s", got, ok, addrB2)
+	}
+}

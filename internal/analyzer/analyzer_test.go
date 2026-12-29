@@ -2,6 +2,7 @@ package analyzer
 
 import (
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"net"
 	"slices"
@@ -138,4 +139,84 @@ func TestWireguardAnalyzer_Roaming(t *testing.T) {
 	if !slices.Equal(mapAddrs(forward), expected) {
 		t.Errorf("Analysing transport data return incorrect forward addresses after roaming: expected %s, got %s", expected, mapAddrs(forward))
 	}
+}
+
+// initiation returns a copy of base with its sender index replaced and mac1
+// recomputed for target, as a peer would send it to target.
+func initiation(base []byte, sender uint32, target []byte) []byte {
+	p := append([]byte(nil), base...)
+	binary.BigEndian.PutUint32(p[4:8], sender)
+	key := hash(nil, []byte("mac1----"), target)
+	mac1 := mac32(nil, key, p[:handshakeInitiationSize-2*macSize])
+	copy(p[handshakeInitiationSize-2*macSize:], mac1[:])
+	clear(p[handshakeInitiationSize-macSize:])
+	return p
+}
+
+// withMac2 returns a copy of an initiation from addr carrying the mac2 that
+// wpex's cookie reply would have led its sender to compute.
+func withMac2(a *WireguardAnalyzer, p []byte, addr net.UDPAddr) []byte {
+	p = append([]byte(nil), p...)
+	mac2 := mac16(nil, a.checker.cookie(addr), p[:len(p)-macSize])
+	copy(p[len(p)-macSize:], mac2[:])
+	return p
+}
+
+func expectForward(t *testing.T, a *WireguardAnalyzer, what string, p []byte, from *net.UDPAddr, want ...*net.UDPAddr) {
+	t.Helper()
+	forward, data := a.Analyse(p, *from)
+	if data == nil {
+		t.Fatalf("%s: dropped", what)
+	}
+	var expected []string
+	for _, w := range want {
+		expected = append(expected, w.String())
+	}
+	slices.Sort(expected)
+	if !slices.Equal(mapAddrs(forward), expected) {
+		t.Errorf("%s: forwarded to %s, expected %s", what, mapAddrs(forward), expected)
+	}
+}
+
+func TestWireguardAnalyzer_DirectedForwarding(t *testing.T) {
+	a := MakeWireguardAnalyzer([][]byte{pubkeyA, pubkeyB})
+	addrA, _ := net.ResolveUDPAddr("udp", "127.0.0.1:51820")
+	addrB, _ := net.ResolveUDPAddr("udp", "127.0.0.1:51821")
+	addrC, _ := net.ResolveUDPAddr("udp", "127.0.0.1:51822")
+	addrB2, _ := net.ResolveUDPAddr("udp", "127.0.0.1:51823")
+	// B and C are connected to the relay through other sessions.
+	_ = a.table.AddPeerAddr(1, *addrB)
+	_ = a.table.AddPeerAddr(2, *addrC)
+
+	expectForward(t, &a, "first initiation for B (B's address unknown)",
+		withMac2(&a, handshakeInitiationSession1AtoB, *addrA), addrA, addrB, addrC)
+	expectForward(t, &a, "response", handshakeResponseSession1BtoA, addrB, addrA)
+	expectForward(t, &a, "A's first transport data", transportDataSession1AtoB1, addrA, addrB)
+	expectForward(t, &a, "B's transport data", transportDataSession1BtoA1, addrB, addrA)
+
+	expectForward(t, &a, "next initiation for B", initiation(handshakeInitiationSession1AtoB, 100, pubkeyB), addrA, addrB)
+	expectForward(t, &a, "initiation for A", initiation(handshakeInitiationSession1AtoB, 101, pubkeyA), addrC, addrA)
+
+	// B roams; its transport data moves its key's address along.
+	expectForward(t, &a, "B's transport data after roaming", transportDataSession1BtoA1, addrB2, addrA)
+	expectForward(t, &a, "initiation for B after it roamed", initiation(handshakeInitiationSession1AtoB, 102, pubkeyB), addrC, addrB2)
+}
+
+func TestWireguardAnalyzer_ForgedResponseTeachesNothing(t *testing.T) {
+	a := MakeWireguardAnalyzer([][]byte{pubkeyA, pubkeyB})
+	addrA, _ := net.ResolveUDPAddr("udp", "127.0.0.1:51820")
+	addrB, _ := net.ResolveUDPAddr("udp", "127.0.0.1:51821")
+	addrC, _ := net.ResolveUDPAddr("udp", "127.0.0.1:51822")
+	_ = a.table.AddPeerAddr(1, *addrB)
+	_ = a.table.AddPeerAddr(2, *addrC)
+
+	expectForward(t, &a, "initiation for B",
+		withMac2(&a, handshakeInitiationSession1AtoB, *addrA), addrA, addrB, addrC)
+	// C answers in B's place, then sends transport data with the indexes
+	// it saw; A never accepted the response, so it sends nothing itself.
+	expectForward(t, &a, "forged response", handshakeResponseSession1BtoA, addrC, addrA)
+	expectForward(t, &a, "forged transport data", transportDataSession1BtoA1, addrC, addrA)
+	expectForward(t, &a, "forged transport data posing as A", transportDataSession1AtoB1, addrC, addrC)
+
+	expectForward(t, &a, "next initiation for B", initiation(handshakeInitiationSession1AtoB, 100, pubkeyB), addrA, addrB, addrC)
 }
