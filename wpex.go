@@ -1,9 +1,9 @@
 package main
 
 import (
-	"encoding/base64"
 	"flag"
 	"fmt"
+	"github.com/weiiwang01/wpex/internal/allow"
 	"github.com/weiiwang01/wpex/internal/relay"
 	"golang.org/x/time/rate"
 	"log"
@@ -33,6 +33,7 @@ func main() {
 	versionFlag := flag.Bool("version", false, "show version number and quit")
 	var allows pubKeys
 	flag.Var(&allows, "allow", "allow a wireguard public key. --allow can be used multiple times for allowing multiple public keys")
+	allowFile := flag.String("allow-file", "", "allow the wireguard public keys in this file, one per line ('#' comments); re-read on SIGHUP")
 	flag.Parse()
 	if *versionFlag {
 		fmt.Println("wpex", version)
@@ -45,14 +46,9 @@ func main() {
 	}
 	slog.SetDefault(logger)
 	address := fmt.Sprintf("%s:%d", *bind, *port)
-	var allowKeys [][]byte
-	for _, allow := range allows {
-		k, err := base64.StdEncoding.DecodeString(allow)
-		if err != nil || len(k) != 32 {
-			log.Fatal(fmt.Sprintf("invalid wireguard public key: '%s'", allow))
-		}
-		logger.Debug("allow wireguard public key", "key", allow)
-		allowKeys = append(allowKeys, k)
+	loadKeys, err := allow.Loader(allows, *allowFile)
+	if err != nil {
+		log.Fatal(err)
 	}
 	limit := rate.Limit(*broadcastRate)
 	if *broadcastRate == 0 {
@@ -61,5 +57,5 @@ func main() {
 	} else {
 		slog.Debug(fmt.Sprintf("broadcast rate limit is set to %d", *broadcastRate))
 	}
-	relay.Start(address, allowKeys, rate.NewLimiter(limit, int((*broadcastRate)*5)))
+	relay.Start(address, loadKeys, rate.NewLimiter(limit, int((*broadcastRate)*5)))
 }

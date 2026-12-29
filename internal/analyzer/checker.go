@@ -4,13 +4,32 @@ import (
 	"crypto/hmac"
 	"encoding/binary"
 	"net"
+	"sync/atomic"
 	"time"
 )
 
 type macChecker struct {
-	secret  [32]byte
-	start   time.Time
-	pubkeys [][]byte
+	secret [32]byte
+	start  time.Time
+	// Swapped whole by SetPubkeys while packets are being checked.
+	pubkeys atomic.Pointer[[][]byte]
+}
+
+// SetPubkeys replaces the allowed public keys. Safe to call while packets
+// are being analysed; each check sees either the old set or the new one.
+func (c *macChecker) SetPubkeys(pubkeys [][]byte) {
+	cloned := make([][]byte, len(pubkeys))
+	for i, k := range pubkeys {
+		cloned[i] = append([]byte(nil), k...)
+	}
+	c.pubkeys.Store(&cloned)
+}
+
+func (c *macChecker) currentPubkeys() [][]byte {
+	if p := c.pubkeys.Load(); p != nil {
+		return *p
+	}
+	return nil
 }
 
 func (c *macChecker) cookie(addr net.UDPAddr) [16]byte {
@@ -29,13 +48,14 @@ func (c *macChecker) MatchPubkey(message []byte) []byte {
 	if len(message) < 2*macSize {
 		return nil
 	}
-	if len(c.pubkeys) == 0 {
+	pubkeys := c.currentPubkeys()
+	if len(pubkeys) == 0 {
 		return nil
 	}
 	l := len(message)
 	mac1 := message[l-2*macSize : l-macSize]
 	d := message[:l-2*macSize]
-	for _, pubkey := range c.pubkeys {
+	for _, pubkey := range pubkeys {
 		key := hash(nil, []byte("mac1----"), pubkey)
 		m := mac32(nil, key, d)
 		if hmac.Equal(mac1, m[:]) {
@@ -62,5 +82,5 @@ func (c *macChecker) CreateReply(pubkey []byte, addr net.UDPAddr, msg []byte) ([
 }
 
 func (c *macChecker) RequireCheck() bool {
-	return len(c.pubkeys) > 0
+	return len(c.currentPubkeys()) > 0
 }

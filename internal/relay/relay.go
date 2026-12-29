@@ -8,6 +8,8 @@ import (
 	"log"
 	"log/slog"
 	"net"
+	"os"
+	"os/signal"
 	"runtime"
 	"syscall"
 )
@@ -21,7 +23,7 @@ type udpPacket struct {
 
 type Relay struct {
 	send     chan udpPacket
-	analyzer analyzer.WireguardAnalyzer
+	analyzer *analyzer.WireguardAnalyzer
 	limit    *rate.Limiter
 }
 
@@ -50,9 +52,15 @@ func (r *Relay) relay(conn *net.UDPConn) {
 	}
 }
 
-// Start starts the wireguard packet relay server.
-func Start(address string, publicKeys [][]byte, broadcastLimit *rate.Limiter) {
-	slog.Info("server listening", "addr", address)
+// Start starts the wireguard packet relay server. loadKeys returns the
+// allowed public keys; it is called once now (failure is fatal) and again
+// on every SIGHUP, when a failure keeps the keys already in use.
+func Start(address string, loadKeys func() ([][]byte, error), broadcastLimit *rate.Limiter) {
+	publicKeys, err := loadKeys()
+	if err != nil {
+		log.Fatal(fmt.Sprintf("failed to load allowed keys: %s", err))
+	}
+	slog.Info("server listening", "addr", address, "allowed_keys", len(publicKeys))
 	var lc = net.ListenConfig{
 		Control: func(network, address string, c syscall.RawConn) error {
 			var opErr error
@@ -67,6 +75,25 @@ func Start(address string, publicKeys [][]byte, broadcastLimit *rate.Limiter) {
 		analyzer: analyzer.MakeWireguardAnalyzer(publicKeys),
 		limit:    broadcastLimit,
 	}
+	// Reloading swaps the allowlist only; the exchange table, and with it
+	// every relayed session, is kept.
+	hup := make(chan os.Signal, 1)
+	signal.Notify(hup, syscall.SIGHUP)
+	go func() {
+		for range hup {
+			keys, err := loadKeys()
+			if err != nil {
+				slog.Error("reload failed, keeping the current allowed keys", "error", err.Error())
+				continue
+			}
+			if len(keys) == 0 && len(publicKeys) > 0 {
+				slog.Error("reload failed, keeping the current allowed keys", "error", "no keys (refusing to relay for anyone)")
+				continue
+			}
+			relay.analyzer.SetPubkeys(keys)
+			slog.Info("reloaded allowed keys", "allowed_keys", len(keys))
+		}
+	}()
 	for i := 0; i < runtime.NumCPU(); i++ {
 		l, err := lc.ListenPacket(context.Background(), "udp", address)
 		if err != nil {

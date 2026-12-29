@@ -139,3 +139,15 @@ func TestWireguardAnalyzer_Roaming(t *testing.T) {
 		t.Errorf("Analysing transport data return incorrect forward addresses after roaming: expected %s, got %s", expected, mapAddrs(forward))
 	}
 }
+
+func TestWireguardAnalyzer_SetPubkeys(t *testing.T) {
+	analyzer := MakeWireguardAnalyzer([][]byte{fakePubkey})
+	addr, _ := net.ResolveUDPAddr("udp", "127.0.0.1:51820")
+	if _, data := analyzer.Analyse(handshakeInitiationSession1AtoB, *addr); data != nil {
+		t.Fatal("initiation for a key not allowed was accepted")
+	}
+	analyzer.SetPubkeys([][]byte{pubkeyA, pubkeyB})
+	if _, data := analyzer.Analyse(handshakeInitiationSession1AtoB, *addr); data == nil {
+		t.Fatal("initiation for a newly allowed key was dropped")
+	}
+}

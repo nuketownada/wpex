@@ -137,6 +137,18 @@ wpex --allow AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA= \
   --allow BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=
 ```
 
+The keys can also come from a file, one per line (blank lines and lines
+starting with `#` are ignored), combined with any `--allow` flags:
+
+```bash
+wpex --allow-file /etc/wpex/allow
+```
+
+Sending `wpex` a `SIGHUP` re-reads the file and swaps in the new key set
+without dropping any relayed session. A file that fails to parse, or holds
+no keys, is rejected and the current keys stay in use: an empty set would
+make `wpex` relay for anyone.
+
 ## How `wpex` Works
 
 Within each WireGuard session, every peer in the session selects a random 32-bit

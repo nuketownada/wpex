@@ -174,17 +174,24 @@ func (t *WireguardAnalyzer) Analyse(packet []byte, peer net.UDPAddr) ([]net.UDPA
 	}
 }
 
-func MakeWireguardAnalyzer(pubkeys [][]byte) WireguardAnalyzer {
+func MakeWireguardAnalyzer(pubkeys [][]byte) *WireguardAnalyzer {
 	secret, err := token(32)
 	if err != nil {
 		log.Fatal(fmt.Errorf("failed to generate cookie secret: %w", err))
 	}
-	return WireguardAnalyzer{
+	analyzer := &WireguardAnalyzer{
 		table: exchange.MakeExchangeTable(),
 		checker: macChecker{
-			pubkeys: pubkeys,
-			secret:  [32]byte(secret),
-			start:   time.Now(),
+			secret: [32]byte(secret),
+			start:  time.Now(),
 		},
 	}
+	analyzer.SetPubkeys(pubkeys)
+	return analyzer
+}
+
+// SetPubkeys replaces the allowed public keys without touching the
+// exchange table, so established sessions keep being relayed.
+func (t *WireguardAnalyzer) SetPubkeys(pubkeys [][]byte) {
+	t.checker.SetPubkeys(pubkeys)
 }
